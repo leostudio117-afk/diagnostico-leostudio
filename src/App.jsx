@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
+/* ─── WEBHOOK ───
+   URL del webhook de n8n que inserta el resultado del diagnóstico en Supabase
+   (tabla diagnostico_resultados). El proyecto aún no usa variables de entorno (.env),
+   por eso se define aquí como constante. Si más adelante se adopta .env, mover a
+   VITE_DIAGNOSTICO_WEBHOOK_URL y leer con import.meta.env. */
+const DIAGNOSTICO_WEBHOOK_URL = "https://n8n.srv949327.hstgr.cloud/webhook/diagnostico-resultado";
+
 /* ─── LOGO ─── */
 const LOGO_SRC = "data:image/png;base64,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";
 
@@ -212,6 +219,7 @@ export default function App() {
   const [showConfetti, setShowConfetti] = useState(false);
   const [ready, setReady] = useState(false);
   const [ripples, setRipples] = useState([]);
+  const webhookSent = useRef(false); // evita enviar el diagnóstico al webhook más de una vez
 
   useEffect(() => { setTimeout(() => setReady(true), 100); }, []);
 
@@ -250,6 +258,42 @@ export default function App() {
     const gm = Object.values(res).reduce((x, r) => x + r.max, 0);
     return { areas: res, globalPct: Math.round((gt / gm) * 100) };
   };
+
+  /* Envía el resultado del diagnóstico al webhook de n8n (que lo inserta en Supabase)
+     al entrar a la pantalla de resultados. Fire-and-forget: no bloquea el render y
+     cualquier error se traga en el catch para no romper la experiencia del usuario. */
+  useEffect(() => {
+    if (screen !== "results" || webhookSent.current) return;
+    webhookSent.current = true;
+    const { areas, globalPct } = calc();
+    const payload = {
+      contact_name: contactName,
+      business_name: businessName,
+      business_type: businessType,
+      answers: questions.map((q) => ({
+        id: q.id,
+        area: q.area,
+        question: q.question,
+        answer: answers[q.id]?.text ?? null,
+        score: answers[q.id]?.score ?? null,
+      })),
+      marketing_pct: areas.marketing.pct,
+      automatizacion_pct: areas.automatizacion.pct,
+      gestion_pct: areas.gestion.pct,
+      global_pct: globalPct,
+    };
+    (async () => {
+      try {
+        await fetch(DIAGNOSTICO_WEBHOOK_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        console.error("No se pudo enviar el diagnóstico al webhook:", err);
+      }
+    })();
+  }, [screen]);
 
   const start = () => { if (contactName.trim()) setScreen("questions"); };
 
