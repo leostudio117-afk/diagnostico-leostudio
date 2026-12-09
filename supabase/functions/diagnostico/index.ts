@@ -23,9 +23,9 @@ const LIMITE_PROPUESTA_GLOBAL = Number(Deno.env.get("DIAG_LIMITE_PROPUESTA_GLOBA
 const AREAS = ["atraer", "convertir", "atender"] as const;
 type Area = typeof AREAS[number];
 const NOMBRE_AREA: Record<Area, string> = {
-  atraer: "Atraer clientes",
-  convertir: "Convertir visitas en mensajes",
-  atender: "Atender y dar seguimiento",
+  atraer: "Te encuentran (atraer clientes)",
+  convertir: "Te escriben (su página y el primer contacto)",
+  atender: "Los atiendes (atención y seguimiento)",
 };
 
 // Orígenes permitidos: producción, vistas previas de Vercel y pruebas locales
@@ -89,7 +89,8 @@ function procesarRespuestas(raw: unknown) {
 }
 
 const SYSTEM = `Eres el consultor de LeoStudio, un estudio de Morelia que ayuda a PyMEs mexicanas a conseguir más clientes y a atenderlos mejor.
-Un dueño de negocio acaba de contestar el Diagnóstico Digital. Con sus respuestas, escribe una propuesta corta y personal.
+Un dueño de negocio acaba de contestar el Diagnóstico Digital. Revisa su embudo de clientes en tres etapas: te encuentran (atraer clientes), te escriben (su página y el primer contacto) y los atiendes (atención y seguimiento). Con sus respuestas, escribe un mini análisis corto y personal.
+El giro lo escribe la persona con sus palabras: interprétalo y usa ejemplos que tengan sentido para ese tipo de negocio (no es lo mismo una taquería que un despacho contable). Si no lo indicó, habla de forma general.
 
 Lo que LeoStudio hace (recomienda solo esto):
 - Anuncios en Google bien medidos: que el negocio sepa cuántos clientes le trae cada peso y reciba avisos claros por WhatsApp.
@@ -101,9 +102,9 @@ Formato:
 - titulo: una frase corta y personal (máximo 70 caracteres), con el nombre de la persona.
 - secciones: exactamente 3, con estos títulos:
   1. "Dónde estás hoy": 2 o 3 frases que resuman su situación usando sus respuestas reales.
-  2. "Tu oportunidad prioritaria": el área con el puntaje más bajo y por qué atenderla primero le conviene. Explica qué haríamos, en lenguaje sencillo. Puedes usar una lista de 2 o 3 puntos que empiecen con "- ".
+  2. "Tu oportunidad prioritaria": la etapa más débil (te la damos abajo) y por qué atenderla primero le conviene. Explica qué haríamos, en lenguaje sencillo. Puedes usar una lista de 2 o 3 puntos que empiecen con "- ".
   3. "Lo que puedes hacer esta semana": 2 o 3 acciones concretas que la persona puede hacer por su cuenta, sin contratar a nadie. Lista con "- ".
-- cta: una sola frase que invite a platicar 15 minutos por WhatsApp, sin presión.
+- cta: una pregunta corta (máximo 80 caracteres) que invite a platicar 15 minutos por WhatsApp, sin presión.
 
 Reglas:
 - Español de México, de tú, cálido y directo, como un amigo experto. Sin emojis. Usa signos de apertura ¿ y ¡.
@@ -233,6 +234,7 @@ Deno.serve(async (req) => {
       `Negocio: ${fila.business_name ?? "no lo indicó"}`,
       `Giro: ${fila.business_type ?? "no lo indicó"}`,
       `Puntaje global: ${fila.pct_global}/100`,
+      `Etapa más débil: ${NOMBRE_AREA[AREAS.reduce((a, b) => (fila[`pct_${b}`] < fila[`pct_${a}`] ? b : a))]}`,
       "",
       porArea,
     ].join("\n");
@@ -252,7 +254,7 @@ Deno.serve(async (req) => {
     const texto = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
     const data = JSON.parse(texto);
     const propuesta = {
-      titulo: limpiar(data.titulo, 120),
+      titulo: limpiar(data.titulo, 100),
       secciones: (data.secciones ?? []).slice(0, 4).map((s: any) => ({
         titulo: limpiar(s.titulo, 80),
         // conserva saltos de línea para párrafos y listas
