@@ -1,26 +1,40 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-/* ─── WEBHOOK ───
-   URL del webhook de n8n que inserta el resultado del diagnóstico en Supabase
-   (tabla diagnostico_resultados). El proyecto aún no usa variables de entorno (.env),
-   por eso se define aquí como constante. Si más adelante se adopta .env, mover a
-   VITE_DIAGNOSTICO_WEBHOOK_URL y leer con import.meta.env. */
-const DIAGNOSTICO_WEBHOOK_URL = "https://n8n.srv949327.hstgr.cloud/webhook/diagnostico-resultado";
+/* ─── BACKEND ───
+   Función segura "diagnostico" en Supabase (proyecto LEOSTUDIO WEB). Guarda el
+   diagnóstico en la tabla diagnostico_resultados y genera la propuesta con IA.
+   La llave de abajo es la llave pública (anon) de Supabase: puede estar en la página
+   porque la tabla no acepta lecturas ni escrituras directas desde el navegador.
+   La clave de la IA vive solo en Supabase como secreto. */
+const SUPABASE_URL = "https://fprttxwvubeoevbwudpe.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZwcnR0eHd2dWJlb2V2Ynd1ZHBlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcyMzM2MDIsImV4cCI6MjEwMjgwOTYwMn0.wuZ3FMkO2sNgCGqEINX6HYEAKpzHZxspRzAmlrV4qjk";
+const DIAGNOSTICO_URL = `${SUPABASE_URL}/functions/v1/diagnostico`;
 
-/* URL del webhook de n8n que genera la propuesta comercial personalizada con IA.
-   Es un webhook NUEVO e independiente del de captura (arriba). Recibe el mismo
-   payload snake_case y debe responder JSON: { titulo, secciones: [{ titulo, contenido }], cta }.
-   Mismo criterio que arriba: constante mientras el proyecto no adopte .env. */
-const PROPUESTA_WEBHOOK_URL = "https://n8n.srv949327.hstgr.cloud/webhook/diagnostico-propuesta";
+/* Tiempo máximo de espera para la propuesta (ms). Con Haiku suele tardar menos
+   de 15 s; pasado el límite se muestra el respaldo por WhatsApp. */
+const PROPUESTA_TIMEOUT_MS = 30000;
 
-/* Tiempo máximo de espera para la generación de la propuesta (ms). Pasado este
-   límite se aborta el fetch y se muestra el respaldo por WhatsApp.
-   Medido en producción: la generación tarda ~30 s (modelo LLM en n8n), por eso
-   45 s de margen. Si se optimiza el workflow (modelo más rápido / menos tokens),
-   puede bajarse. */
-const PROPUESTA_TIMEOUT_MS = 45000;
+/* Mismo número de WhatsApp que usa leostudioia.com y el aviso de privacidad */
+const WHATSAPP_NUM = "523319030727";
+const wa = (txt) => `https://wa.me/${WHATSAPP_NUM}?text=${encodeURIComponent(txt)}`;
+const WHATSAPP_PROPUESTA_URL = wa("Hola LeoStudio, completé el diagnóstico digital y quiero platicar sobre mi propuesta.");
+const WHATSAPP_RESULTADOS_URL = wa("Hola LeoStudio, acabo de hacer el diagnóstico digital y quiero saber cómo mejorar mis resultados.");
+const AVISO_PRIVACIDAD_URL = "https://www.leostudioia.com/aviso-de-privacidad/";
 
-const WHATSAPP_PROPUESTA_URL = "https://wa.me/524433999809?text=Hola%20LeoStudio%2C%20complet%C3%A9%20el%20diagn%C3%B3stico%20digital%20y%20quiero%20recibir%20mi%20propuesta%20personalizada.";
+/* Llama a la función segura. Lanza error si no responde bien. */
+const llamarDiagnostico = async (payload, signal) => {
+  const r = await fetch(DIAGNOSTICO_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+
+/* Evento de Google Analytics 4 (si gtag está cargado) */
+const track = (evento, params = {}) => { try { window.gtag && window.gtag("event", evento, params); } catch { /* sin analítica */ } };
 
 /* ─── LOGO ─── */
 const LOGO_SRC = "data:image/png;base64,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";
@@ -77,62 +91,58 @@ const Icons = {
   ),
 };
 
-const areaIcons = { marketing: Icons.marketing, automatizacion: Icons.automation, gestion: Icons.operations };
+const areaIcons = { atraer: Icons.marketing, convertir: Icons.operations, atender: Icons.automation };
 
-/* ─── QUESTIONS ─── */
+/* ─── QUESTIONS ───
+   v2 (dic 2026): enfocado en lo que hace LeoStudio — anuncios en Google,
+   páginas que convierten, asistentes que responden y automatización de tareas. */
 const questions = [
-  { id: 1, area: "marketing", label: "Marketing y Clientes", question: "¿Cómo consigues nuevos clientes actualmente?", options: [
-    { text: "Boca en boca y recomendaciones únicamente", score: 1 }, { text: "Tengo redes sociales pero sin estrategia clara", score: 2 },
-    { text: "Publico contenido regular y hago algo de publicidad", score: 3 }, { text: "Tengo un sistema de captación con métricas y seguimiento", score: 4 }] },
-  { id: 2, area: "marketing", label: "Marketing y Clientes", question: "¿Tu negocio tiene presencia en Google (Maps, Business)?", options: [
-    { text: "No, no estoy registrado en ningún lado", score: 1 }, { text: "Sí pero no lo he actualizado ni optimizado", score: 2 },
-    { text: "Sí, con fotos, horarios y respondo reseñas", score: 3 }, { text: "Sí, lo uso como canal activo de captación", score: 4 }] },
-  { id: 3, area: "marketing", label: "Marketing y Clientes", question: "¿Cómo mides si tu marketing está funcionando?", options: [
-    { text: "No lo mido, voy por intuición", score: 1 }, { text: "Veo los likes y seguidores de vez en cuando", score: 2 },
-    { text: "Reviso métricas básicas (alcance, clics, leads)", score: 3 }, { text: "Tengo dashboards con costo por cliente y ROI", score: 4 }] },
-  { id: 4, area: "marketing", label: "Marketing y Clientes", question: "¿Tienes un sitio web o landing page para tu negocio?", options: [
-    { text: "No tengo nada en línea", score: 1 }, { text: "Tengo una página pero está desactualizada", score: 2 },
-    { text: "Tengo un sitio funcional con información clara", score: 3 }, { text: "Tengo un sitio optimizado que genera leads o ventas", score: 4 }] },
-  { id: 5, area: "automatizacion", label: "Automatización", question: "¿Cuántas tareas repetitivas haces manualmente cada semana?", options: [
-    { text: "Casi todo es manual (copiar datos, enviar mensajes, etc.)", score: 1 }, { text: "Algunas cosas las tengo medio automatizadas", score: 2 },
-    { text: "Uso herramientas que me ahorran tiempo en varias áreas", score: 3 }, { text: "Mis procesos clave corren solos o con mínima intervención", score: 4 }] },
-  { id: 6, area: "automatizacion", label: "Automatización", question: "¿Cómo gestionas la comunicación con tus clientes?", options: [
-    { text: "Todo por WhatsApp personal, sin orden", score: 1 }, { text: "Uso WhatsApp Business con respuestas rápidas", score: 2 },
-    { text: "Tengo un CRM o sistema donde registro interacciones", score: 3 }, { text: "Tengo flujos automáticos de seguimiento y nurturing", score: 4 }] },
-  { id: 7, area: "automatizacion", label: "Automatización", question: "¿Usas inteligencia artificial en algún proceso de tu negocio?", options: [
-    { text: "No, ni sé por dónde empezar", score: 1 }, { text: "He probado ChatGPT para algunas cosas puntuales", score: 2 },
-    { text: "Uso IA regularmente para contenido o análisis", score: 3 }, { text: "Tengo IA integrada en procesos operativos del negocio", score: 4 }] },
-  { id: 8, area: "automatizacion", label: "Automatización", question: "¿Cómo manejas la información y datos de tu negocio?", options: [
-    { text: "En libretas, hojas sueltas o de memoria", score: 1 }, { text: "En Excel o Google Sheets sin mucha estructura", score: 2 },
-    { text: "Tengo un sistema organizado con reportes periódicos", score: 3 }, { text: "Mis datos alimentan decisiones en tiempo real", score: 4 }] },
-  { id: 9, area: "gestion", label: "Operaciones Digitales", question: "¿Cómo manejas documentos importantes (facturas, recibos, contratos)?", options: [
-    { text: "Todo en papel, carpetas físicas o desordenado", score: 1 }, { text: "Escaneo o guardo archivos pero sin organización real", score: 2 },
-    { text: "Tengo carpetas digitales organizadas por categoría", score: 3 }, { text: "Mis documentos se procesan y clasifican automáticamente", score: 4 }] },
-  { id: 10, area: "gestion", label: "Operaciones Digitales", question: "¿Cómo controlas tu inventario o catálogo de servicios?", options: [
-    { text: "No tengo control real, cuento a ojo", score: 1 }, { text: "Llevo un registro básico en Excel o papel", score: 2 },
-    { text: "Uso un sistema pero no siempre está actualizado", score: 3 }, { text: "Tengo control en tiempo real con alertas y reportes", score: 4 }] },
-  { id: 11, area: "gestion", label: "Operaciones Digitales", question: "¿Tienes visibilidad clara de cómo va tu negocio en cualquier momento?", options: [
-    { text: "No, tengo que revisar muchas cosas para saberlo", score: 1 }, { text: "Más o menos, pero me toma tiempo reunir la info", score: 2 },
-    { text: "Tengo algunos reportes que reviso periódicamente", score: 3 }, { text: "Tengo un dashboard o sistema que me muestra todo en tiempo real", score: 4 }] },
-  { id: 12, area: "gestion", label: "Operaciones Digitales", question: "¿Cómo tomas decisiones importantes en tu negocio?", options: [
-    { text: "Por instinto y experiencia personal", score: 1 }, { text: "Pregunto a conocidos o busco en internet", score: 2 },
-    { text: "Reviso datos básicos antes de decidir", score: 3 }, { text: "Analizo métricas, tendencias y escenarios antes de actuar", score: 4 }] },
+  { id: 1, area: "atraer", label: "Atraer clientes", question: "¿Cómo te encuentran hoy los clientes nuevos?", options: [
+    { text: "Casi solo por recomendación o boca en boca", score: 1 }, { text: "Por redes sociales, pero sin un plan claro", score: 2 },
+    { text: "Me encuentran en Google, aunque no me anuncio", score: 3 }, { text: "Me anuncio en Google y reviso cada mes qué me trae", score: 4 }] },
+  { id: 2, area: "atraer", label: "Atraer clientes", question: "Si alguien busca en Google lo que vendes en tu ciudad, ¿te encuentra?", options: [
+    { text: "No, no aparezco", score: 1 }, { text: "Aparezco en Google Maps, pero con poca información", score: 2 },
+    { text: "Aparezco con fotos, horarios y reseñas", score: 3 }, { text: "Aparezco entre los primeros resultados o con anuncio", score: 4 }] },
+  { id: 3, area: "atraer", label: "Atraer clientes", question: "Si inviertes en publicidad, ¿sabes cuántos clientes te trae?", options: [
+    { text: "No invierto en publicidad", score: 1 }, { text: "Invierto, pero no sé qué me regresa", score: 2 },
+    { text: "Veo clics y vistas, pero no cuántas personas me escriben", score: 3 }, { text: "Sé cuánto me cuesta cada cliente que me escribe", score: 4 }] },
+  { id: 4, area: "convertir", label: "Tu página y el primer contacto", question: "¿Tienes una página web para tu negocio?", options: [
+    { text: "No tengo página", score: 1 }, { text: "Tengo una, pero está desactualizada o casi nadie la ve", score: 2 },
+    { text: "Tengo una que explica bien lo que hago", score: 3 }, { text: "Tengo una que me trae mensajes o ventas cada semana", score: 4 }] },
+  { id: 5, area: "convertir", label: "Tu página y el primer contacto", question: "Cuando alguien ve tu página o tu perfil, ¿qué tan fácil es que te escriba?", options: [
+    { text: "No hay una forma clara de contactarme", score: 1 }, { text: "Hay un teléfono o correo, pero hay que buscarlo", score: 2 },
+    { text: "Hay un botón de WhatsApp a la vista", score: 3 }, { text: "Hay botones claros y sé cuántos mensajes llegan por ahí", score: 4 }] },
+  { id: 6, area: "convertir", label: "Tu página y el primer contacto", question: "¿Tu página se ve y funciona bien en el celular?", options: [
+    { text: "No sé, o no tengo página", score: 1 }, { text: "Se ve mal o tarda en cargar", score: 2 },
+    { text: "Se ve bien, aunque no la he revisado a fondo", score: 3 }, { text: "Sí: carga rápido y está pensada primero para celular", score: 4 }] },
+  { id: 7, area: "atender", label: "Atención y seguimiento", question: "¿Cuánto tardas en responder un mensaje nuevo de WhatsApp?", options: [
+    { text: "Horas, o hasta el otro día", score: 1 }, { text: "Depende de si estoy libre", score: 2 },
+    { text: "Respondo rápido en horario de trabajo", score: 3 }, { text: "Se responde al momento, incluso fuera de horario", score: 4 }] },
+  { id: 8, area: "atender", label: "Atención y seguimiento", question: "¿Qué tan seguido respondes las mismas preguntas (precios, horarios, ubicación)?", options: [
+    { text: "Todo el día, me quita mucho tiempo", score: 1 }, { text: "Varias veces al día, copiando y pegando", score: 2 },
+    { text: "Tengo respuestas rápidas guardadas", score: 3 }, { text: "Un asistente las responde por mí", score: 4 }] },
+  { id: 9, area: "atender", label: "Atención y seguimiento", question: "Cuando alguien pregunta y no compra, ¿qué pasa después?", options: [
+    { text: "Nada, se pierde", score: 1 }, { text: "A veces le vuelvo a escribir, si me acuerdo", score: 2 },
+    { text: "Llevo una lista y le doy seguimiento a mano", score: 3 }, { text: "Recibe seguimiento automático y yo veo quién respondió", score: 4 }] },
+  { id: 10, area: "atender", label: "Atención y seguimiento", question: "¿Cuánto tiempo se va a la semana en tareas repetitivas (pasar datos, mandar avisos, armar listas)?", options: [
+    { text: "Muchísimo, casi todo lo hago a mano", score: 1 }, { text: "Varias horas a la semana", score: 2 },
+    { text: "Poco, algunas cosas ya están automatizadas", score: 3 }, { text: "Casi nada, lo repetitivo corre solo", score: 4 }] },
 ];
 
 /* ─── AREA CONFIG ─── */
 const areaConfig = {
-  marketing: { name: "Marketing y Generación de Clientes", color: "#6C5CE7", recommendations: {
-    low: "Tu negocio depende de canales pasivos. Con una estrategia de contenido semanal, una landing optimizada y campañas en Google Ads segmentadas podrías empezar a generar leads de forma predecible.",
-    mid: "Tienes presencia pero sin sistema. Una estrategia de contenido estructurada junto con campañas en Google Ads y Meta bien segmentadas multiplicaría tus resultados.",
-    high: "Tu marketing digital está sólido. El siguiente nivel es optimizar costo por adquisición, escalar con automatización de seguimiento y activar remarketing inteligente." } },
-  automatizacion: { name: "Automatización y Procesos", color: "#0984E3", recommendations: {
-    low: "Estás operando en modo manual. Con flujos automatizados puedes liberar horas semanales: respuestas automáticas, seguimiento de clientes, y procesamiento de información sin intervención.",
-    mid: "Ya usas herramientas pero no están conectadas entre sí. Integrar tus sistemas con flujos inteligentes y bots especializados te daría un salto operativo inmediato.",
-    high: "Tienes buen nivel de automatización. El siguiente paso es IA aplicada: asistentes virtuales entrenados con tus datos (RAG) y bots que ejecutan tareas complejas por ti." } },
-  gestion: { name: "Operaciones y Gestión Digital", color: "#00B894", recommendations: {
-    low: "Tu operación depende de procesos manuales y dispersos. Digitalizar el manejo de documentos, inventario y reportes te daría visibilidad y control inmediato.",
-    mid: "Tienes estructura parcial. Automatizar el procesamiento de documentos, crear dashboards de negocio y conectar tus sistemas te daría claridad total para decidir mejor.",
-    high: "Tu operación es sólida. El siguiente nivel es inteligencia de negocio: reportes automáticos, alertas inteligentes y asistentes que respondan preguntas sobre tus datos." } },
+  atraer: { name: "Atraer clientes", short: "ATRAER", color: "#6C5CE7", recommendations: {
+    low: "Hoy dependes casi solo de que alguien te recomiende. Aparecer bien en Google y una campaña de anuncios bien medida te ayudan a que te encuentren quienes ya están buscando lo que vendes.",
+    mid: "Ya te encuentran, pero no sabes bien qué te funciona. Medir cuántas personas te escriben por cada peso invertido te deja decidir con claridad dónde poner tu dinero.",
+    high: "Atraes clientes de forma constante. El siguiente paso es afinar: quedarte con lo que más te trae y recibir avisos cuando algo cambia." } },
+  convertir: { name: "Tu página y el primer contacto", short: "PÁGINA", color: "#00B894", recommendations: {
+    low: "Las personas que te buscan no tienen un lugar claro para conocerte y escribirte. Una página sencilla, rápida en celular y con botón directo a WhatsApp cambia eso.",
+    mid: "Tienes presencia, pero tu página no está trabajando para ti. Con un mensaje más claro y botones bien puestos, más visitas terminan en un mensaje.",
+    high: "Tu página ya convierte. Ahora conviene medir qué parte trae más mensajes y probar mejoras pequeñas." } },
+  atender: { name: "Atención y seguimiento", short: "ATENCIÓN", color: "#0984E3", recommendations: {
+    low: "Atender todo a mano te quita tiempo y hace que se pierdan clientes que preguntaron. Un asistente que responde lo de siempre y un seguimiento automático te regresan horas.",
+    mid: "Ya tienes algo de orden, pero todavía dependes de acordarte. Automatizar el seguimiento y las preguntas frecuentes hace que nadie se quede sin respuesta.",
+    high: "Atiendes bien y rápido. El siguiente nivel es un asistente que conozca tu negocio a fondo y te pase solo los casos que necesitan a una persona." } },
 };
 
 const getLevelLabel = (pct) => {
@@ -153,8 +163,8 @@ const RadarChart = ({ data, size = 220 }) => {
     const dist = (val / 100) * r;
     return { x: cx + dist * Math.cos(angle), y: cy + dist * Math.sin(angle) };
   };
-  const labels = ["MKT", "AUTO", "OPS"];
-  const colors = ["#6C5CE7", "#0984E3", "#00B894"];
+  const labels = areas.map(([k]) => areaConfig[k].short);
+  const colors = areas.map(([k]) => areaConfig[k].color);
 
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
@@ -272,8 +282,8 @@ const Parrafos = ({ text, color = "#4A5459" }) =>
    documento que se está "escribiendo". */
 const PropuestaLoading = () => {
   const msgs = [
-    "Analizando tus 12 respuestas…",
-    "Comparando marketing, automatización y gestión…",
+    `Analizando tus ${questions.length} respuestas…`,
+    "Comparando cómo atraes, conviertes y atiendes…",
     "Identificando tu oportunidad prioritaria…",
     "Redactando tu propuesta ejecutiva…",
   ];
@@ -305,7 +315,7 @@ const PropuestaLoading = () => {
           <div key={i} style={{ width: w, height: i === 0 ? 16 : 11, borderRadius: 6, background: i === 0 ? "rgba(108,92,231,0.16)" : "rgba(108,92,231,0.08)", marginBottom: i === 0 ? 18 : 11, animation: `plse 1.6s ease-in-out ${i * 0.18}s infinite` }} />
         ))}
       </div>
-      <p style={{ fontSize: 12, color: "#B2BEC3", marginTop: 18 }}>Esto toma alrededor de medio minuto — vale la pena la espera</p>
+      <p style={{ fontSize: 12, color: "#B2BEC3", marginTop: 18 }}>Esto toma unos segundos</p>
     </div>
   );
 };
@@ -323,7 +333,9 @@ export default function App() {
   const [showConfetti, setShowConfetti] = useState(false);
   const [ready, setReady] = useState(false);
   const [ripples, setRipples] = useState([]);
-  const webhookSent = useRef(false); // evita enviar el diagnóstico al webhook más de una vez
+  const webhookSent = useRef(false); // evita guardar el diagnóstico más de una vez
+  const guardado = useRef(null); // promesa con el id del diagnóstico guardado
+  const [sitioWeb, setSitioWeb] = useState(""); // trampa anti-bots (campo invisible)
   const [propuesta, setPropuesta] = useState(null); // propuesta normalizada, cacheada tras la primera generación
   const [propStatus, setPropStatus] = useState("loading"); // estado de la pantalla propuesta: loading | ok | error
 
@@ -352,7 +364,7 @@ export default function App() {
   };
 
   const calc = () => {
-    const a = { marketing: [], automatizacion: [], gestion: [] };
+    const a = { atraer: [], convertir: [], atender: [] };
     questions.forEach((q) => { if (answers[q.id]) a[q.area].push(answers[q.id].score); });
     const res = {};
     Object.keys(a).forEach((k) => {
@@ -365,79 +377,46 @@ export default function App() {
     return { areas: res, globalPct: Math.round((gt / gm) * 100) };
   };
 
-  /* Envía el resultado del diagnóstico al webhook de n8n (que lo inserta en Supabase)
-     al entrar a la pantalla de resultados. Fire-and-forget: no bloquea el render y
-     cualquier error se traga en el catch para no romper la experiencia del usuario. */
+  /* Datos que se mandan a la función segura (los puntajes se recalculan allá) */
+  const armarPayload = () => ({
+    contact_name: contactName,
+    business_name: businessName,
+    business_type: businessType,
+    sitio_web: sitioWeb,
+    answers: questions.map((q) => ({
+      id: q.id,
+      area: q.area,
+      question: q.question,
+      answer: answers[q.id]?.text ?? null,
+      score: answers[q.id]?.score ?? null,
+    })),
+  });
+
+  /* Guarda el diagnóstico al entrar a resultados. No bloquea la pantalla:
+     si falla, la persona igual ve sus resultados. */
   useEffect(() => {
     if (screen !== "results" || webhookSent.current) return;
     webhookSent.current = true;
-    const { areas, globalPct } = calc();
-    const payload = {
-      contact_name: contactName,
-      business_name: businessName,
-      business_type: businessType,
-      answers: questions.map((q) => ({
-        id: q.id,
-        area: q.area,
-        question: q.question,
-        answer: answers[q.id]?.text ?? null,
-        score: answers[q.id]?.score ?? null,
-      })),
-      marketing_pct: areas.marketing.pct,
-      automatizacion_pct: areas.automatizacion.pct,
-      gestion_pct: areas.gestion.pct,
-      global_pct: globalPct,
-    };
-    (async () => {
-      try {
-        await fetch(DIAGNOSTICO_WEBHOOK_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-      } catch (err) {
-        console.error("No se pudo enviar el diagnóstico al webhook:", err);
-      }
-    })();
+    track("diagnostico_completado", { puntaje: calc().globalPct });
+    guardado.current = llamarDiagnostico({ accion: "guardar", ...armarPayload() })
+      .then((d) => d.id)
+      .catch((err) => { console.error("No se pudo guardar el diagnóstico:", err); return null; });
   }, [screen]);
 
-  /* Pide la propuesta personalizada al webhook de n8n. Independiente del webhook
-     de captura (que no se toca). Timeout de 15 s vía AbortController: pasado el
-     límite (o ante cualquier error) se muestra el respaldo por WhatsApp. La
-     propuesta se cachea: volver a entrar no vuelve a generar. */
+  /* Pide la propuesta con IA. Usa el diagnóstico ya guardado; si no se pudo
+     guardar, manda los datos completos. Se cachea: volver a entrar no regenera. */
   const solicitarPropuesta = async () => {
     setScreen("propuesta");
     if (propuesta) { setPropStatus("ok"); return; }
     setPropStatus("loading");
-    const { areas, globalPct } = calc();
-    const payload = {
-      contact_name: contactName,
-      business_name: businessName,
-      business_type: businessType,
-      answers: questions.map((q) => ({
-        id: q.id,
-        area: q.area,
-        question: q.question,
-        answer: answers[q.id]?.text ?? null,
-        score: answers[q.id]?.score ?? null,
-      })),
-      marketing_pct: areas.marketing.pct,
-      automatizacion_pct: areas.automatizacion.pct,
-      gestion_pct: areas.gestion.pct,
-      global_pct: globalPct,
-    };
+    track("propuesta_solicitada");
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), PROPUESTA_TIMEOUT_MS);
     try {
-      const r = await fetch(PROPUESTA_WEBHOOK_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: ctrl.signal,
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const p = normalizarPropuesta(await r.json());
-      if (!p) throw new Error("respuesta del webhook sin propuesta legible");
+      const id = guardado.current ? await guardado.current : null;
+      const datos = id ? { accion: "propuesta", id } : { accion: "propuesta", ...armarPayload() };
+      const p = normalizarPropuesta(await llamarDiagnostico(datos, ctrl.signal));
+      if (!p) throw new Error("respuesta sin propuesta legible");
       setPropuesta(p);
       setPropStatus("ok");
     } catch (err) {
@@ -447,6 +426,8 @@ export default function App() {
       clearTimeout(timer);
     }
   };
+
+  const abrirWhatsApp = (url, origen) => { track("whatsapp_click", { origen }); window.open(url, "_blank"); };
 
   const start = () => { if (contactName.trim()) setScreen("questions"); };
 
@@ -479,10 +460,10 @@ export default function App() {
             Diagnóstico Digital<br /><span style={{background: "linear-gradient(135deg,#6C5CE7,#0984E3)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent"}}>de Negocio</span>
           </h1>
           <p style={{fontSize: 15, color: "#636E72", textAlign: "center", lineHeight: 1.6, maxWidth: 400, margin: "0 0 28px", animation: "fiu 0.6s ease 0.5s both"}}>
-            Descubre en 4 minutos el nivel de madurez digital de tu negocio y recibe un plan de acción personalizado.
+            En 3 minutos descubre qué tan bien te encuentran, te escriben y te atienden en línea, y recibe un plan de acción para tu negocio.
           </p>
           <div style={{display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "center", marginBottom: 32}}>
-            {[{ ic: Icons.marketing, t: "Marketing y captación", d: "0.6s" }, { ic: Icons.automation, t: "Automatización de procesos", d: "0.7s" }, { ic: Icons.operations, t: "Operaciones y gestión digital", d: "0.8s" }].map(({ ic, t, d }, i) => (
+            {[{ ic: Icons.marketing, t: "Atraer clientes", d: "0.6s" }, { ic: Icons.operations, t: "Tu página y el primer contacto", d: "0.7s" }, { ic: Icons.automation, t: "Atención y seguimiento", d: "0.8s" }].map(({ ic, t, d }, i) => (
               <div key={i} style={{display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", background: "rgba(255,255,255,0.75)", borderRadius: 20, border: "1px solid rgba(108,92,231,0.1)", color: "#2D3436", animation: `fiu 0.5s ease ${d} both`}}>
                 {ic(undefined, 18)}<span style={{fontSize: 13, fontWeight: 500}}>{t}</span>
               </div>
@@ -494,10 +475,16 @@ export default function App() {
                 style={{width: "100%", padding: "14px 18px", borderRadius: 14, border: "1.5px solid rgba(108,92,231,0.12)", background: "rgba(255,255,255,0.75)", fontSize: 14, fontFamily: "'Plus Jakarta Sans'", color: "#2D3436", outline: "none", boxSizing: "border-box", transition: "border-color 0.2s"}} />
             ))}
           </div>
+          <input type="text" name="sitio_web" tabIndex={-1} autoComplete="off" aria-hidden="true" value={sitioWeb} onChange={(e) => setSitioWeb(e.target.value)}
+            style={{position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0}} />
           <button onClick={start} disabled={!contactName.trim()} style={{padding: "16px 40px", borderRadius: 14, border: "none", background: "linear-gradient(135deg,#6C5CE7,#0984E3)", color: "#fff", fontSize: 16, fontFamily: "'Outfit'", fontWeight: 700, cursor: contactName.trim() ? "pointer" : "default", opacity: contactName.trim() ? 1 : 0.5, boxShadow: "0 4px 24px rgba(108,92,231,0.3)", display: "flex", alignItems: "center", animation: "fiu 0.6s ease 1s both"}}>
             Iniciar Diagnóstico <span style={{marginLeft: 8, display: "inline-flex"}}>{Icons.arrow("#fff", 16)}</span>
           </button>
           <p style={{fontSize: 12, color: "#B2BEC3", marginTop: 16, animation: "fiu 0.5s ease 1.1s both"}}>Gratuito · Sin compromiso · Resultados inmediatos</p>
+          <p style={{fontSize: 11.5, color: "#8A959A", lineHeight: 1.55, textAlign: "center", maxWidth: 380, marginTop: 14, animation: "fiu 0.5s ease 1.15s both"}}>
+            Usamos tu nombre y tus respuestas solo para preparar tu diagnóstico y, si nos escribes, darte seguimiento. No pedimos correo ni teléfono. Consulta el{" "}
+            <a href={AVISO_PRIVACIDAD_URL} target="_blank" rel="noopener noreferrer" style={{color: "#6C5CE7", fontWeight: 600}}>aviso de privacidad</a>.
+          </p>
         </div>
       </div>
     </div>
@@ -554,9 +541,21 @@ export default function App() {
     const { areas, globalPct } = calc();
     const gl = getLevelLabel(globalPct);
     const actionsData = {
-      marketing: { low: ["Activar Google Business Profile optimizado para tu zona", "Diseñar landing page con captura de leads y seguimiento", "Definir estrategia de contenido semanal para redes sociales"], mid: ["Lanzar campañas en Google Ads con segmentación estratégica", "Implementar calendario de contenido mensual con métricas", "Crear sistema de seguimiento automático de leads"], high: ["Optimizar costo por adquisición con análisis de campañas", "Escalar canales de mayor conversión con automatización", "Implementar remarketing y nurturing automatizado"] },
-      automatizacion: { low: ["Mapear las 5 tareas más repetitivas y automatizarlas con flujos n8n", "Configurar bot de respuestas automáticas en WhatsApp Business", "Crear sistema básico de gestión de contactos automatizado"], mid: ["Conectar tus herramientas con flujos automatizados (n8n)", "Implementar bots que ejecuten tareas operativas por ti", "Integrar IA para generación de contenido y análisis de datos"], high: ["Crear asistente virtual RAG entrenado con los datos de tu negocio", "Automatizar reportes y alertas inteligentes de negocio", "Diseñar bots especializados para tareas complejas"] },
-      gestion: { low: ["Digitalizar el manejo de documentos con procesamiento automático (OCR)", "Implementar sistema de control de inventario o catálogo digital", "Crear dashboard básico de visibilidad de negocio"], mid: ["Automatizar procesamiento y clasificación de documentos clave", "Crear dashboard de negocio con métricas en tiempo real", "Conectar sistemas dispersos en un flujo de información unificado"], high: ["Implementar asistente inteligente que responda preguntas sobre tus datos", "Automatizar alertas de inventario, ventas y operaciones críticas", "Crear sistema de inteligencia de negocio con IA"] },
+      atraer: {
+        low: ["Da de alta o completa tu perfil de Google (Maps) con fotos, horarios y teléfono", "Pide a tus clientes contentos que te dejen una reseña en Google", "Arranca una campaña pequeña en Google para lo que más vendes, midiendo cuántos te escriben"],
+        mid: ["Define qué cuenta como \"cliente nuevo\" (un mensaje, una llamada, una visita) y empieza a contarlo", "Revisa en qué búsquedas aparece tu anuncio y quita las que no te sirven", "Recibe cada semana un resumen claro de cuánto invertiste y cuántos te escribieron"],
+        high: ["Sube presupuesto solo en lo que más clientes te trae", "Activa avisos para enterarte cuando el costo por cliente se dispara", "Prueba nuevos anuncios con mensajes distintos y quédate con el ganador"],
+      },
+      convertir: {
+        low: ["Ten una página sencilla: qué haces, para quién, dónde estás y cómo escribirte", "Pon un botón de WhatsApp visible desde el primer vistazo", "Revísala en tu celular: debe cargar rápido y leerse sin hacer zoom"],
+        mid: ["Cambia el título principal por el beneficio que más le importa a tu cliente", "Agrega fotos reales y reseñas de clientes cerca del botón de contacto", "Mide cuántas personas tocan el botón de WhatsApp cada semana"],
+        high: ["Haz una página específica para cada anuncio o servicio importante", "Prueba dos versiones del mensaje principal y quédate con la que más mensajes trae", "Revisa la velocidad de carga cada mes"],
+      },
+      atender: {
+        low: ["Anota las 5 preguntas que más te hacen y prepara respuestas guardadas", "Pon un mensaje de bienvenida y horario en tu WhatsApp Business", "Lleva una lista simple de quién preguntó y no compró para volver a escribirle"],
+        mid: ["Deja que un asistente responda precios, horarios y ubicación a cualquier hora", "Programa un seguimiento automático para quien preguntó y no compró", "Identifica una tarea repetitiva de la semana y automatízala primero"],
+        high: ["Entrena un asistente con la información completa de tu negocio", "Haz que el asistente te pase solo los casos que necesitan a una persona", "Conecta tus avisos y seguimientos para no capturar datos dos veces"],
+      },
     };
 
     return (
@@ -588,10 +587,10 @@ export default function App() {
                 <div style={{flex: 1, minWidth: 180}}>
                   <div style={{display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 14px", borderRadius: 20, background: gl.bg, color: gl.color, fontSize: 13, fontWeight: 700, fontFamily: "'Outfit'", marginBottom: 10}}>Nivel: {gl.label}</div>
                   <p style={{fontSize: 14, color: "#636E72", lineHeight: 1.6, margin: 0}}>
-                    {globalPct <= 25 ? "Tu negocio tiene un amplio margen de transformación digital. Las oportunidades son significativas y el impacto potencial es enorme."
-                      : globalPct <= 50 ? "Tienes bases pero hay brechas importantes. Con las integraciones correctas podrías dar un salto operativo considerable."
-                      : globalPct <= 75 ? "Tu negocio está en buen camino. El siguiente nivel es optimizar, automatizar e integrar lo que ya tienes."
-                      : "Excelente madurez digital. Estás listo para estrategias avanzadas de IA y optimización predictiva."}
+                    {globalPct <= 25 ? "Hoy es difícil que te encuentren, te escriban y reciban respuesta rápido. La buena noticia: con pocos cambios bien elegidos se nota la diferencia."
+                      : globalPct <= 50 ? "Tienes bases, pero se te están escapando clientes en el camino. Atender primero tu área más baja es lo que más rinde."
+                      : globalPct <= 75 ? "Vas por buen camino. Ahora toca medir mejor y quitarte trabajo repetitivo para crecer sin cargarte más."
+                      : "Tu negocio está muy bien en línea. El siguiente paso es afinar con datos y dejar que lo repetitivo corra solo."}
                   </p>
                 </div>
               </div>
@@ -657,7 +656,7 @@ export default function App() {
               </div>
               <h3 style={{fontFamily: "'Outfit'", fontSize: 19, fontWeight: 800, color: "#2D3436", letterSpacing: "-0.02em", margin: "0 0 8px"}}>Tu propuesta personalizada te está esperando</h3>
               <p style={{fontSize: 13, color: "#636E72", lineHeight: 1.6, maxWidth: 400, margin: "0 0 18px"}}>
-                Nuestra IA analiza tus 12 respuestas y redacta una propuesta ejecutiva específica para {businessName || "tu negocio"}: tu situación, tu oportunidad prioritaria y el siguiente paso concreto.
+                Analizamos tus {questions.length} respuestas y preparamos una propuesta para {businessName || "tu negocio"}: dónde estás hoy, tu oportunidad prioritaria y lo que puedes hacer esta semana.
               </p>
               <button onClick={solicitarPropuesta}
                 style={{padding: "15px 36px", borderRadius: 14, border: "none", background: "linear-gradient(135deg,#6C5CE7,#0984E3)", color: "#fff", fontSize: 15, fontFamily: "'Outfit'", fontWeight: 700, cursor: "pointer", boxShadow: "0 4px 24px rgba(108,92,231,0.3)", display: "flex", alignItems: "center"}}>
@@ -669,28 +668,28 @@ export default function App() {
             {/* CTA */}
             <div style={{width: "100%", display: "flex", flexDirection: "column", alignItems: "center"}}>
               <div style={{width: 60, height: 3, borderRadius: 2, background: "linear-gradient(90deg,#6C5CE7,#0984E3)", marginBottom: 28}} />
-              <h2 style={{fontFamily: "'Outfit'", fontSize: 22, fontWeight: 800, color: "#2D3436", textAlign: "center", lineHeight: 1.2, margin: "0 0 12px"}}>¿Listo para transformar estos resultados en acción?</h2>
+              <h2 style={{fontFamily: "'Outfit'", fontSize: 22, fontWeight: 800, color: "#2D3436", textAlign: "center", lineHeight: 1.2, margin: "0 0 12px"}}>¿Quieres convertir estos resultados en clientes?</h2>
               <p style={{fontSize: 14, color: "#636E72", textAlign: "center", lineHeight: 1.6, maxWidth: 440, margin: "0 0 20px"}}>
-                En LeoStudio diseñamos sistemas digitales que trabajan por tu negocio: automatización inteligente con IA, estrategias de marketing que generan clientes reales, y herramientas que te dan control total de tu operación.
+                En LeoStudio construimos sistemas inteligentes para PyMEs: que te encuentren en Google, que tu página convierta visitas en mensajes y que nadie se quede sin respuesta.
               </p>
               <div style={{display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginBottom: 24}}>
-                {["Campañas Google Ads y contenido estratégico", "Automatización con bots e IA (n8n + RAG)", "Procesamiento inteligente de documentos", "Dashboards y sistemas a la medida"].map((f, i) => (
+                {["Anuncios en Google que puedes medir", "Páginas que convierten visitas en mensajes", "Asistentes que responden por ti", "Automatización de tareas repetitivas"].map((f, i) => (
                   <span key={i} style={{padding: "6px 14px", borderRadius: 20, background: "rgba(108,92,231,0.06)", fontSize: 12, fontWeight: 600, color: "#6C5CE7", display: "flex", alignItems: "center", gap: 4}}>
                     {Icons.star("#6C5CE7", 10)} {f}
                   </span>
                 ))}
               </div>
-              <button onClick={() => window.open("https://wa.me/524433999809?text=Hola%20LeoStudio%2C%20acabo%20de%20hacer%20el%20diagn%C3%B3stico%20digital%20y%20me%20interesa%20saber%20m%C3%A1s.", "_blank")}
+              <button onClick={() => abrirWhatsApp(WHATSAPP_RESULTADOS_URL, "resultados")}
                 style={{padding: "16px 40px", borderRadius: 14, border: "none", background: "linear-gradient(135deg,#6C5CE7,#0984E3)", color: "#fff", fontSize: 16, fontFamily: "'Outfit'", fontWeight: 700, cursor: "pointer", boxShadow: "0 4px 24px rgba(108,92,231,0.3)", display: "flex", alignItems: "center"}}>
-                Agendar Consulta Gratuita <span style={{marginLeft: 8, display: "inline-flex"}}>{Icons.arrow("#fff", 16)}</span>
+                Platicar por WhatsApp <span style={{marginLeft: 8, display: "inline-flex"}}>{Icons.arrow("#fff", 16)}</span>
               </button>
-              <p style={{fontSize: 12, color: "#B2BEC3", marginTop: 12}}>Sin compromiso · Diagnóstico ampliado incluido</p>
+              <p style={{fontSize: 12, color: "#B2BEC3", marginTop: 12}}>Gratis · Sin compromiso</p>
             </div>
 
             <div style={{display: "flex", alignItems: "center", gap: 8, marginTop: 36, paddingTop: 24, borderTop: "1px solid rgba(108,92,231,0.08)"}}>
               {Icons.diamond("#6C5CE7", 14)}
               <span style={{fontFamily: "'Outfit'", fontWeight: 700, color: "#6C5CE7", fontSize: 14}}>LeoStudio</span>
-              <span style={{color: "#B2BEC3", fontSize: 12, fontFamily: "'Plus Jakarta Sans'"}}>— Sistemas digitales que trabajan por tu negocio</span>
+              <span style={{color: "#B2BEC3", fontSize: 12, fontFamily: "'Plus Jakarta Sans'"}}>— Sistemas inteligentes para tu negocio</span>
             </div>
           </div>
         </div>
@@ -731,9 +730,9 @@ export default function App() {
                   No pudimos generar tu propuesta ahora
                 </h2>
                 <p style={{fontSize: 14, color: "#636E72", lineHeight: 1.65, maxWidth: 400, margin: "0 0 24px"}}>
-                  Tranquilo, no se pierde: tus respuestas ya quedaron registradas. Escríbenos por WhatsApp y te enviamos tu propuesta personalizada directamente.
+                  Tus resultados siguen aquí. Escríbenos por WhatsApp y te preparamos tu propuesta personalmente.
                 </p>
-                <button onClick={() => window.open(WHATSAPP_PROPUESTA_URL, "_blank")}
+                <button onClick={() => abrirWhatsApp(WHATSAPP_PROPUESTA_URL, "propuesta_error")}
                   style={{padding: "15px 32px", borderRadius: 14, border: "none", background: "linear-gradient(135deg,#6C5CE7,#0984E3)", color: "#fff", fontSize: 15, fontFamily: "'Outfit'", fontWeight: 700, cursor: "pointer", boxShadow: "0 4px 24px rgba(108,92,231,0.3)", display: "flex", alignItems: "center"}}>
                   Recibir mi propuesta por WhatsApp <span style={{marginLeft: 8, display: "inline-flex"}}>{Icons.arrow("#fff", 16)}</span>
                 </button>
@@ -777,16 +776,16 @@ export default function App() {
                   <p style={{fontSize: 15, color: "rgba(255,255,255,0.95)", fontWeight: 600, lineHeight: 1.55, maxWidth: 420, margin: "0 0 18px", fontFamily: "'Plus Jakarta Sans'"}}>
                     {propuesta.cta || "¿Hablamos 15 minutos de cómo aterrizar esto en tu negocio? Sin compromiso y sin presentación de ventas."}
                   </p>
-                  <button onClick={() => window.open(WHATSAPP_PROPUESTA_URL, "_blank")}
+                  <button onClick={() => abrirWhatsApp(WHATSAPP_PROPUESTA_URL, "propuesta")}
                     style={{padding: "15px 34px", borderRadius: 14, border: "none", background: "#fff", color: "#6C5CE7", fontSize: 15, fontFamily: "'Outfit'", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 18px rgba(0,0,0,0.15)", display: "flex", alignItems: "center"}}>
                     Agendar mis 15 minutos <span style={{marginLeft: 8, display: "inline-flex"}}>{Icons.arrow("#6C5CE7", 16)}</span>
                   </button>
-                  <p style={{fontSize: 11.5, color: "rgba(255,255,255,0.75)", marginTop: 12, marginBottom: 0}}>Gratis · Por WhatsApp · Te llevas el plan aunque no contrates</p>
+                  <p style={{fontSize: 11.5, color: "rgba(255,255,255,0.75)", marginTop: 12, marginBottom: 0}}>Gratis · Por WhatsApp · Sin compromiso</p>
                 </div>
 
                 <div style={{display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 28}}>
                   {Icons.diamond("#6C5CE7", 13)}
-                  <span style={{color: "#B2BEC3", fontSize: 12, fontFamily: "'Plus Jakarta Sans'"}}>LeoStudio — Sistemas digitales que trabajan por tu negocio</span>
+                  <span style={{color: "#B2BEC3", fontSize: 12, fontFamily: "'Plus Jakarta Sans'"}}>LeoStudio — Sistemas inteligentes para tu negocio</span>
                 </div>
               </div>
             )}
